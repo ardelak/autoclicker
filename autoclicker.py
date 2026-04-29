@@ -7,76 +7,144 @@ from tkinter import ttk, messagebox, simpledialog
 
 import pyautogui
 import keyboard
-from pynput import mouse as pmouse
+from pynput import mouse as pmouse, keyboard as pkbd
 
 PRESETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.json")
 
-DCLICK_WINDOW = 0.30      # seconds — two clicks within this become a double-click
-DCLICK_DISTANCE = 5       # pixels  — and within this distance
+DCLICK_WINDOW = 0.30
+DCLICK_DISTANCE = 5
+
+# Keys we never record — they control the app itself
+CONTROL_KEYS = {pkbd.Key.f6, pkbd.Key.f7, pkbd.Key.f8, pkbd.Key.f9}
+
+# Pure modifier keys — ignored on their own; their effect comes through in key.char
+MODIFIER_KEYS = {
+    pkbd.Key.shift, pkbd.Key.shift_l, pkbd.Key.shift_r,
+    pkbd.Key.ctrl, pkbd.Key.ctrl_l, pkbd.Key.ctrl_r,
+    pkbd.Key.alt, pkbd.Key.alt_l, pkbd.Key.alt_r,
+    pkbd.Key.cmd, pkbd.Key.cmd_l, pkbd.Key.cmd_r,
+    pkbd.Key.alt_gr,
+}
 
 
 # ── Recorder ──────────────────────────────────────────────────────────────────
 
 class Recorder:
     """
-    Records real mouse clicks globally via pynput while the main window is hidden,
-    so the user can interact normally with other apps. After stopping, raw clicks
-    are post-processed to merge consecutive same-spot clicks into double-clicks
-    and converted to (delay-since-previous-event, x, y, type) tuples.
+    Captures real mouse clicks AND key presses globally via pynput while the
+    main window is hidden, so the user can interact normally. After stopping,
+    raw events are merged into a clean action timeline:
+      - consecutive same-spot clicks → double_click
+      - consecutive printable keys   → type "..."
+      - special keys (Enter/Tab/...) → key
     """
 
     def __init__(self, on_count=None):
         self.raw = []
+        self.lock = threading.Lock()
         self.start_time = 0.0
-        self.listener = None
-        self.on_count = on_count   # callback(int) fired on each captured click
+        self.mouse_listener = None
+        self.key_listener = None
+        self.on_count = on_count
 
     def start(self):
         self.raw = []
         self.start_time = time.time()
-        self.listener = pmouse.Listener(on_click=self._on_click)
-        self.listener.start()
+        self.mouse_listener = pmouse.Listener(on_click=self._on_click)
+        self.key_listener = pkbd.Listener(on_press=self._on_key)
+        self.mouse_listener.start()
+        self.key_listener.start()
 
     def stop(self):
-        if self.listener:
-            self.listener.stop()
-            self.listener = None
+        for listener in (self.mouse_listener, self.key_listener):
+            if listener:
+                try:
+                    listener.stop()
+                except Exception:
+                    pass
+        self.mouse_listener = None
+        self.key_listener = None
         return self._finalize()
+
+    def _push(self, event):
+        with self.lock:
+            self.raw.append(event)
+            n = len(self.raw)
+        if self.on_count:
+            self.on_count(n)
+
+    # ── input handlers ────────────────────────────────────────────────────────
 
     def _on_click(self, x, y, button, pressed):
         if not pressed or button != pmouse.Button.left:
             return
-        self.raw.append({"x": x, "y": y, "t": time.time()})
-        if self.on_count:
-            self.on_count(len(self.raw))
+        self._push({"kind": "click", "x": x, "y": y, "t": time.time()})
+
+    def _on_key(self, key):
+        if key in CONTROL_KEYS or key in MODIFIER_KEYS:
+            return
+
+        # Treat space as a typed character so it joins surrounding text
+        if key == pkbd.Key.space:
+            self._push({"kind": "char", "char": " ", "t": time.time()})
+            return
+
+        char = getattr(key, "char", None)
+        if char is not None and char.isprintable() and len(char) == 1:
+            self._push({"kind": "char", "char": char, "t": time.time()})
+            return
+
+        # Special key — store its pyautogui-compatible name
+        name = getattr(key, "name", None) or str(key).replace("Key.", "")
+        self._push({"kind": "special", "name": name, "t": time.time()})
+
+    # ── post-processing ───────────────────────────────────────────────────────
 
     def _finalize(self):
-        # Merge close-together same-spot clicks into double-clicks
+        with self.lock:
+            events = sorted(self.raw, key=lambda e: e["t"])
+
+        # Pass 1 — merge double-clicks
         merged = []
         i = 0
-        while i < len(self.raw):
-            cur = self.raw[i]
-            nxt = self.raw[i + 1] if i + 1 < len(self.raw) else None
-            if (nxt
+        while i < len(events):
+            cur = events[i]
+            nxt = events[i + 1] if i + 1 < len(events) else None
+            if (cur["kind"] == "click" and nxt and nxt["kind"] == "click"
                 and (nxt["t"] - cur["t"]) <= DCLICK_WINDOW
                 and abs(nxt["x"] - cur["x"]) <= DCLICK_DISTANCE
                 and abs(nxt["y"] - cur["y"]) <= DCLICK_DISTANCE):
-                merged.append({"type": "double_click", "x": cur["x"], "y": cur["y"], "t": cur["t"]})
+                merged.append({"kind": "double_click", "x": cur["x"], "y": cur["y"], "t": cur["t"]})
                 i += 2
             else:
-                merged.append({"type": "click", "x": cur["x"], "y": cur["y"], "t": cur["t"]})
+                merged.append(cur)
                 i += 1
 
-        # Convert absolute timestamps to delays (seconds since previous event)
+        # Pass 2 — batch consecutive printable chars into "type" actions
+        batched = []
+        for ev in merged:
+            if ev["kind"] == "char" and batched and batched[-1].get("kind") == "type":
+                batched[-1]["text"] += ev["char"]
+                # keep the original start time — preserves overall timing
+            elif ev["kind"] == "char":
+                batched.append({"kind": "type", "text": ev["char"], "t": ev["t"]})
+            else:
+                batched.append(ev)
+
+        # Pass 3 — convert absolute timestamps into per-action delays
         actions = []
         last_t = self.start_time
-        for ev in merged:
-            actions.append({
-                "type": ev["type"],
-                "x": ev["x"],
-                "y": ev["y"],
-                "delay": round(ev["t"] - last_t, 3),
-            })
+        for ev in batched:
+            action = {"delay": round(ev["t"] - last_t, 3)}
+            if ev["kind"] == "click":
+                action.update(type="click", x=ev["x"], y=ev["y"])
+            elif ev["kind"] == "double_click":
+                action.update(type="double_click", x=ev["x"], y=ev["y"])
+            elif ev["kind"] == "type":
+                action.update(type="type", text=ev["text"])
+            elif ev["kind"] == "special":
+                action.update(type="key", key=ev["name"])
+            actions.append(action)
             last_t = ev["t"]
         return actions
 
@@ -87,7 +155,7 @@ class AutoClickerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Multi Location Auto Clicker")
-        self.root.geometry("560x720")
+        self.root.geometry("620x740")
         self.root.resizable(False, False)
         self.root.configure(bg="#1a1a2e")
 
@@ -122,15 +190,13 @@ class AutoClickerApp:
     # ── UI ────────────────────────────────────────────────────────────────────
 
     def setup_ui(self):
-        # Title
         title_frame = tk.Frame(self.root, bg="#16213e", pady=14)
         title_frame.pack(fill=tk.X)
         tk.Label(title_frame, text="Multi Location Auto Clicker",
                  fg="#e94560", bg="#16213e", font=("Arial", 16, "bold")).pack()
-        tk.Label(title_frame, text="Record real mouse activity, then play it back",
+        tk.Label(title_frame, text="Record clicks, double-clicks, and typing — then play it back",
                  fg="#a8a8b3", bg="#16213e", font=("Arial", 9)).pack()
 
-        # Status bar
         self.status_var = tk.StringVar(value="Ready — press F6 to start recording")
         status_frame = tk.Frame(self.root, bg="#0f3460", pady=6)
         status_frame.pack(fill=tk.X)
@@ -147,7 +213,7 @@ class AutoClickerApp:
         header = tk.Frame(list_frame, bg="#16213e")
         header.pack(fill=tk.X, pady=(0, 3))
         tk.Label(header,
-                 text="   #   Type        X        Y       Delay",
+                 text="   #   Action      Detail                        Delay",
                  bg="#16213e", fg="#a8a8b3", font=("Courier", 10)).pack(side=tk.LEFT, padx=5)
 
         list_container = tk.Frame(list_frame, bg="#1a1a2e")
@@ -159,7 +225,7 @@ class AutoClickerApp:
         self.action_listbox = tk.Listbox(
             list_container,
             yscrollcommand=scrollbar.set,
-            font=("Courier", 10), height=8,
+            font=("Courier", 10), height=9,
             bg="#16213e", fg="#e2e2e2",
             selectbackground="#e94560", selectforeground="white",
             borderwidth=0, highlightthickness=0,
@@ -212,7 +278,7 @@ class AutoClickerApp:
         self.preset_var = tk.StringVar()
         self.preset_combo = ttk.Combobox(
             preset_frame, textvariable=self.preset_var,
-            state="readonly", font=("Arial", 10), width=24,
+            state="readonly", font=("Arial", 10), width=26,
         )
         self.preset_combo.pack(side=tk.LEFT, padx=(0, 6))
         self._refresh_preset_list()
@@ -261,10 +327,10 @@ class AutoClickerApp:
         sc_frame.pack(fill=tk.X, padx=10, pady=5)
 
         for key, desc in [
-            ("F6",  "Start / stop recording (interactive — your real clicks)"),
+            ("F6",  "Start / stop recording (clicks, double-clicks, typing)"),
             ("F7",  "Play back the recorded sequence"),
             ("F8",  "Stop playback or recording"),
-            ("Esc", "Stop everything"),
+            ("F9",  "Panic stop — abort everything"),
         ]:
             row = tk.Frame(sc_frame, bg="#1a1a2e")
             row.pack(fill=tk.X, pady=1)
@@ -280,7 +346,7 @@ class AutoClickerApp:
         keyboard.add_hotkey("f6", self.toggle_recording)
         keyboard.add_hotkey("f7", self.start_playback)
         keyboard.add_hotkey("f8", self.stop_all)
-        keyboard.add_hotkey("esc", self.stop_all)
+        keyboard.add_hotkey("f9", self.stop_all)
 
     # ── Recording ─────────────────────────────────────────────────────────────
 
@@ -305,13 +371,11 @@ class AutoClickerApp:
         self.root.after(150, self._show_rec_indicator)
 
         self.recorder = Recorder(on_count=self._on_record_count)
-        # Brief delay so the F6 keypress isn't visually distracting
         self.root.after(120, self.recorder.start)
 
     def _on_record_count(self, n):
         if self.rec_indicator_var:
-            self.root.after(0, lambda: self.rec_indicator_var.set(
-                f"● REC   {n} click{'s' if n != 1 else ''}"))
+            self.root.after(0, lambda: self.rec_indicator_var.set(f"● REC   {n} event{'s' if n != 1 else ''}"))
 
     def stop_recording(self):
         if not self.is_recording:
@@ -330,7 +394,7 @@ class AutoClickerApp:
         self.stop_btn.config(state=tk.DISABLED, bg="#7f8c8d")
         self.status_var.set(
             f"Recorded {n} action{'s' if n != 1 else ''} — press F7 to play back"
-            if n else "No clicks recorded — press F6 to try again"
+            if n else "Nothing recorded — press F6 to try again"
         )
 
     def _show_rec_indicator(self):
@@ -339,7 +403,7 @@ class AutoClickerApp:
         self.rec_indicator.overrideredirect(True)
         self.rec_indicator.geometry("+30+30")
         self.rec_indicator.configure(bg="#000000")
-        self.rec_indicator_var = tk.StringVar(value="● REC   0 clicks")
+        self.rec_indicator_var = tk.StringVar(value="● REC   0 events")
         tk.Label(self.rec_indicator, textvariable=self.rec_indicator_var,
                  bg="#000000", fg="#ff3344",
                  font=("Arial", 13, "bold"),
@@ -392,11 +456,9 @@ class AutoClickerApp:
             return
         data = self.presets[name]
 
-        # Modern format
         if "actions" in data:
             self.actions = [dict(a) for a in data["actions"]]
-        # Legacy format from earlier versions: list of [x, y] coordinates with a global delay
-        elif "coordinates" in data:
+        elif "coordinates" in data:   # legacy
             delay_s = float(data.get("delay", 500)) / 1000.0
             self.actions = [
                 {"type": "click", "x": int(c[0]), "y": int(c[1]), "delay": delay_s}
@@ -426,14 +488,32 @@ class AutoClickerApp:
 
     # ── List helpers ──────────────────────────────────────────────────────────
 
+    def _format_action(self, i, a):
+        t = a["type"]
+        if t == "click":
+            detail = f"({a['x']}, {a['y']})"
+            label = "Click"
+        elif t == "double_click":
+            detail = f"({a['x']}, {a['y']})"
+            label = "DblClick"
+        elif t == "type":
+            text = a["text"]
+            if len(text) > 26:
+                text = text[:23] + "..."
+            detail = f'"{text}"'
+            label = "Type"
+        elif t == "key":
+            detail = a["key"]
+            label = "Key"
+        else:
+            detail = str(a)
+            label = "?"
+        return f"  {i:>3}.  {label:<9} {detail:<28} +{a.get('delay', 0):.2f}s"
+
     def _refresh_listbox(self):
         self.action_listbox.delete(0, tk.END)
         for i, a in enumerate(self.actions, 1):
-            kind = "DblClick" if a["type"] == "double_click" else "Click   "
-            self.action_listbox.insert(
-                tk.END,
-                f"  {i:>3}.  {kind}  {a['x']:>5}   {a['y']:>5}   +{a['delay']:.2f}s",
-            )
+            self.action_listbox.insert(tk.END, self._format_action(i, a))
 
     def remove_selected(self):
         sel = self.action_listbox.curselection()
@@ -477,12 +557,32 @@ class AutoClickerApp:
         self.play_btn.config(state=tk.DISABLED)
         self.record_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL, bg="#e74c3c")
-        self.status_var.set("Playing back — press F8 or Esc to stop")
+        self.status_var.set("Playing back — press F8 or F9 to stop")
 
         self.play_thread = threading.Thread(
             target=self._play_loop, args=(speed, repeat), daemon=True
         )
         self.play_thread.start()
+
+    def _interruptible_sleep(self, seconds):
+        end = time.time() + seconds
+        while self.is_playing and time.time() < end:
+            time.sleep(min(0.05, end - time.time()))
+
+    def _execute(self, action):
+        t = action["type"]
+        if t == "click":
+            pyautogui.click(action["x"], action["y"])
+        elif t == "double_click":
+            pyautogui.doubleClick(action["x"], action["y"])
+        elif t == "type":
+            # interval gives a slight per-char delay so apps don't drop keys
+            pyautogui.typewrite(action["text"], interval=0.02)
+        elif t == "key":
+            try:
+                pyautogui.press(action["key"])
+            except Exception:
+                pass
 
     def _play_loop(self, speed, repeat):
         iteration = 0
@@ -490,19 +590,12 @@ class AutoClickerApp:
             for action in self.actions:
                 if not self.is_playing:
                     break
-                # Honor recorded delay, scaled by speed
                 wait = action.get("delay", 0) / speed
                 if wait > 0:
-                    # Sleep in small chunks so stop is responsive
-                    end = time.time() + wait
-                    while self.is_playing and time.time() < end:
-                        time.sleep(min(0.05, end - time.time()))
+                    self._interruptible_sleep(wait)
                 if not self.is_playing:
                     break
-                if action["type"] == "double_click":
-                    pyautogui.doubleClick(action["x"], action["y"])
-                else:
-                    pyautogui.click(action["x"], action["y"])
+                self._execute(action)
                 self.root.after(0, lambda i=iteration + 1:
                                 self.status_var.set(f"Playing — round {i}"))
             iteration += 1
