@@ -8,6 +8,7 @@ from tkinter import ttk, messagebox, simpledialog
 import pyautogui
 import keyboard
 from pynput import mouse as pmouse, keyboard as pkbd
+from pynput.keyboard import Controller as KbdController
 
 PRESETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.json")
 
@@ -164,6 +165,7 @@ class AutoClickerApp:
         self.is_recording = False
         self.play_thread = None
         self.recorder = None
+        self.kb_controller = KbdController()
         self.rec_indicator = None
         self.rec_indicator_var = None
         self.presets = self._load_presets_file()
@@ -246,6 +248,35 @@ class AutoClickerApp:
         self.action_count_var = tk.StringVar(value="0 actions")
         tk.Label(list_btn_frame, textvariable=self.action_count_var,
                  bg="#1a1a2e", fg="#a8a8b3", font=("Arial", 9)).pack(side=tk.RIGHT, padx=5)
+
+        # Delay adjustment row
+        delay_row = tk.Frame(list_frame, bg="#1a1a2e", pady=2)
+        delay_row.pack(fill=tk.X)
+
+        tk.Button(delay_row, text="Reset Delays → 1s", command=self.reset_delays_to_1s,
+                  bg="#8e44ad", fg="white", font=("Arial", 9),
+                  relief=tk.FLAT, padx=10, pady=4, cursor="hand2").pack(side=tk.LEFT, padx=(0, 8))
+
+        tk.Label(delay_row, text="Set all to:",
+                 bg="#1a1a2e", fg="#e2e2e2", font=("Arial", 9)).pack(side=tk.LEFT)
+        self.bulk_delay_var = tk.StringVar(value="1.0")
+        tk.Entry(delay_row, textvariable=self.bulk_delay_var, width=6,
+                 bg="#16213e", fg="#e2e2e2", insertbackground="white",
+                 relief=tk.FLAT, font=("Arial", 9)).pack(side=tk.LEFT, padx=4)
+        tk.Label(delay_row, text="s", bg="#1a1a2e", fg="#a8a8b3",
+                 font=("Arial", 9)).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(delay_row, text="Apply", command=self.apply_bulk_delay,
+                  bg="#2980b9", fg="white", font=("Arial", 9),
+                  relief=tk.FLAT, padx=8, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=(0, 8))
+
+        tk.Label(delay_row, text="Adjust:",
+                 bg="#1a1a2e", fg="#e2e2e2", font=("Arial", 9)).pack(side=tk.LEFT)
+        tk.Button(delay_row, text="−0.1s", command=lambda: self.adjust_delays(-0.1),
+                  bg="#34495e", fg="white", font=("Arial", 9),
+                  relief=tk.FLAT, padx=6, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=2)
+        tk.Button(delay_row, text="+0.1s", command=lambda: self.adjust_delays(+0.1),
+                  bg="#34495e", fg="white", font=("Arial", 9),
+                  relief=tk.FLAT, padx=6, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=2)
 
         # Settings
         settings_frame = tk.LabelFrame(self.root, text=" Playback Settings ",
@@ -536,6 +567,36 @@ class AutoClickerApp:
             self.action_count_var.set("0 actions")
             self.status_var.set("All actions cleared")
 
+    def reset_delays_to_1s(self):
+        if not self.actions:
+            return
+        for a in self.actions:
+            a["delay"] = 1.0
+        self._refresh_listbox()
+        self.status_var.set(f"All {len(self.actions)} delays reset to 1.0s")
+
+    def apply_bulk_delay(self):
+        if not self.actions:
+            return
+        try:
+            value = max(0.0, float(self.bulk_delay_var.get()))
+        except ValueError:
+            messagebox.showerror("Invalid Input", "Delay must be a number.")
+            return
+        for a in self.actions:
+            a["delay"] = value
+        self._refresh_listbox()
+        self.status_var.set(f"All {len(self.actions)} delays set to {value:.2f}s")
+
+    def adjust_delays(self, delta):
+        if not self.actions:
+            return
+        for a in self.actions:
+            a["delay"] = max(0.0, round(a.get("delay", 0) + delta, 3))
+        self._refresh_listbox()
+        sign = "+" if delta >= 0 else ""
+        self.status_var.set(f"Adjusted all delays by {sign}{delta:.2f}s")
+
     # ── Playback ──────────────────────────────────────────────────────────────
 
     def start_playback(self):
@@ -576,8 +637,16 @@ class AutoClickerApp:
         elif t == "double_click":
             pyautogui.doubleClick(action["x"], action["y"])
         elif t == "type":
-            # interval gives a slight per-char delay so apps don't drop keys
-            pyautogui.typewrite(action["text"], interval=0.02)
+            # pynput.Controller.type handles Unicode (Cyrillic, accents, CJK, emoji)
+            # while pyautogui.typewrite is ASCII-only. 20ms per char prevents drops.
+            for ch in action["text"]:
+                if not self.is_playing:
+                    return
+                try:
+                    self.kb_controller.type(ch)
+                except Exception:
+                    pass
+                time.sleep(0.02)
         elif t == "key":
             try:
                 pyautogui.press(action["key"])
