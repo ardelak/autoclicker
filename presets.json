@@ -2,104 +2,15 @@
   "1\u0441-\u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f": {
     "actions": [
       {
-        "delay": 4.468,
+        "delay": 1.0,
         "type": "click",
         "x": 244,
         "y": 930
       },
       {
-        "delay": 1.883,
+        "delay": 1.0,
         "type": "click",
         "x": 362,
-        "y": 1015
-      },
-      {
-        "delay": 3.544,
-        "type": "type",
-        "text": "HW 5"
-      },
-      {
-        "delay": 3.588,
-        "type": "double_click",
-        "x": 1567,
-        "y": 434
-      },
-      {
-        "delay": 1.455,
-        "type": "click",
-        "x": 1585,
-        "y": 528
-      },
-      {
-        "delay": 1.604,
-        "type": "click",
-        "x": 990,
-        "y": 230
-      },
-      {
-        "delay": 1.974,
-        "type": "click",
-        "x": 1035,
-        "y": 337
-      },
-      {
-        "delay": 1.024,
-        "type": "click",
-        "x": 1032,
-        "y": 397
-      },
-      {
-        "delay": 1.09,
-        "type": "click",
-        "x": 1037,
-        "y": 377
-      },
-      {
-        "delay": 0.772,
-        "type": "click",
-        "x": 1031,
-        "y": 428
-      },
-      {
-        "delay": 3.163,
-        "type": "click",
-        "x": 1101,
-        "y": 732
-      },
-      {
-        "delay": 4.445,
-        "type": "click",
-        "x": 538,
-        "y": 116
-      }
-    ],
-    "speed": "1.0",
-    "repeat": "1"
-  },
-  "1\u0441-\u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f+": {
-    "actions": [
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 1030,
-        "y": 118
-      },
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 1034,
-        "y": 267
-      },
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 254,
-        "y": 927
-      },
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 366,
         "y": 1015
       },
       {
@@ -110,56 +21,256 @@
       {
         "delay": 1.0,
         "type": "double_click",
-        "x": 1579,
+        "x": 1567,
         "y": 434
       },
       {
         "delay": 1.0,
         "type": "click",
-        "x": 1579,
-        "y": 513
+        "x": 1585,
+        "y": 528
       },
       {
         "delay": 1.0,
         "type": "click",
-        "x": 986,
-        "y": 232
-      },
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 1033,
-        "y": 339
-      },
-      {
-        "delay": 1.0,
-        "type": "click",
-        "x": 1014,
-        "y": 403
+        "x": 990,
+        "y": 230
       },
       {
         "delay": 1.0,
         "type": "click",
         "x": 1035,
-        "y": 370
+        "y": 337
       },
       {
         "delay": 1.0,
         "type": "click",
-        "x": 1017,
-        "y": 430
+        "x": 1032,
+        "y": 397
       },
       {
         "delay": 1.0,
         "type": "click",
-        "x": 1095,
-        "y": 726
+        "x": 1037,
+        "y": 377
       },
       {
         "delay": 1.0,
         "type": "click",
-        "x": 546,
-        "y": 118
+        "x": 1031,
+        "y": 428
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1101,
+        "y": 732
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 538,
+        "y": 116
+      }
+    ],
+    "speed": "1.0",
+    "repeat": "1"
+  },
+  "1\u0441-\u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f++": {
+    "actions": [
+      {
+        "delay": 2.238,
+        "type": "click",
+        "x": 988,
+        "y": 116
+      },
+      {
+        "delay": 4.571,
+        "type": "click",
+        "x": 1109,
+        "y": 267
+      },
+      {
+        "delay": 4.458,
+        "type": "click",
+        "x": 235,
+        "y": 932
+      },
+      {
+        "delay": 1.505,
+        "type": "click",
+        "x": 386,
+        "y": 1017
+      },
+      {
+        "delay": 2.036,
+        "type": "type",
+        "text": "\u0420\u0426 5"
+      },
+      {
+        "delay": 3.125,
+        "type": "double_click",
+        "x": 1549,
+        "y": 432
+      },
+      {
+        "delay": 1.596,
+        "type": "click",
+        "x": 1568,
+        "y": 535
+      },
+      {
+        "delay": 1.891,
+        "type": "click",
+        "x": 984,
+        "y": 233
+      },
+      {
+        "delay": 1.537,
+        "type": "click",
+        "x": 1033,
+        "y": 346
+      },
+      {
+        "delay": 0.758,
+        "type": "click",
+        "x": 1030,
+        "y": 394
+      },
+      {
+        "delay": 0.829,
+        "type": "click",
+        "x": 1038,
+        "y": 376
+      },
+      {
+        "delay": 0.889,
+        "type": "click",
+        "x": 1023,
+        "y": 434
+      },
+      {
+        "delay": 1.54,
+        "type": "click",
+        "x": 1093,
+        "y": 728
+      },
+      {
+        "delay": 3.152,
+        "type": "click",
+        "x": 530,
+        "y": 116
+      },
+      {
+        "delay": 13.654,
+        "type": "key",
+        "key": "tab"
+      },
+      {
+        "delay": 4.61,
+        "type": "click",
+        "x": 995,
+        "y": 874
+      }
+    ],
+    "speed": "1.0",
+    "repeat": "1"
+  },
+  "1\u0441-\u0440\u0435\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f+++": {
+    "actions": [
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 988,
+        "y": 116
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1109,
+        "y": 267
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 235,
+        "y": 932
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 386,
+        "y": 1017
+      },
+      {
+        "delay": 1.0,
+        "type": "type",
+        "text": "\u0420\u0426 5"
+      },
+      {
+        "delay": 1.0,
+        "type": "double_click",
+        "x": 1549,
+        "y": 432
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1568,
+        "y": 535
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 984,
+        "y": 233
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1033,
+        "y": 346
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1030,
+        "y": 394
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1038,
+        "y": 376
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1023,
+        "y": 434
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 1093,
+        "y": 728
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 530,
+        "y": 116
+      },
+      {
+        "delay": 1.0,
+        "type": "key",
+        "key": "tab"
+      },
+      {
+        "delay": 1.0,
+        "type": "click",
+        "x": 995,
+        "y": 874
       }
     ],
     "speed": "1.0",
