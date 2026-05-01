@@ -1,153 +1,113 @@
 import json
 import os
-import threading
-import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
-
 import pyautogui
 import keyboard
-from pynput import mouse as pmouse, keyboard as pkbd
-from pynput.keyboard import Controller as KbdController
+import threading
+import time
+
+PIN_R = 15
+PIN_FILL = "#e94560"
+PIN_OUTLINE = "#ffffff"
+OVERLAY_ALPHA = 0.50
 
 PRESETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets.json")
 
-DCLICK_WINDOW = 0.30
-DCLICK_DISTANCE = 5
 
-# Keys we never record — they control the app itself
-CONTROL_KEYS = {pkbd.Key.f6, pkbd.Key.f7, pkbd.Key.f8, pkbd.Key.f9}
-
-# Pure modifier keys — ignored on their own; their effect comes through in key.char
-MODIFIER_KEYS = {
-    pkbd.Key.shift, pkbd.Key.shift_l, pkbd.Key.shift_r,
-    pkbd.Key.ctrl, pkbd.Key.ctrl_l, pkbd.Key.ctrl_r,
-    pkbd.Key.alt, pkbd.Key.alt_l, pkbd.Key.alt_r,
-    pkbd.Key.cmd, pkbd.Key.cmd_l, pkbd.Key.cmd_r,
-    pkbd.Key.alt_gr,
-}
-
-
-# ── Recorder ──────────────────────────────────────────────────────────────────
-
-class Recorder:
+class SelectionOverlay:
     """
-    Captures real mouse clicks AND key presses globally via pynput while the
-    main window is hidden, so the user can interact normally. After stopping,
-    raw events are merged into a clean action timeline:
-      - consecutive same-spot clicks → double_click
-      - consecutive printable keys   → type "..."
-      - special keys (Enter/Tab/...) → key
+    Fullscreen semi-transparent canvas.
+    Left-click  → drop a numbered pin (add coordinate).
+    Right-click → remove nearest pin.
+    Esc         → close and sync coords back to the main app.
     """
 
-    def __init__(self, on_count=None):
-        self.raw = []
-        self.lock = threading.Lock()
-        self.start_time = 0.0
-        self.mouse_listener = None
-        self.key_listener = None
-        self.on_count = on_count
+    def __init__(self, parent, existing_coords, on_done):
+        self.parent = parent
+        self.coords = list(existing_coords)
+        self.on_done = on_done
 
-    def start(self):
-        self.raw = []
-        self.start_time = time.time()
-        self.mouse_listener = pmouse.Listener(on_click=self._on_click)
-        self.key_listener = pkbd.Listener(on_press=self._on_key)
-        self.mouse_listener.start()
-        self.key_listener.start()
+        self.win = tk.Toplevel(parent)
+        self.win.attributes("-fullscreen", True)
+        self.win.attributes("-topmost", True)
+        self.win.attributes("-alpha", OVERLAY_ALPHA)
+        self.win.configure(bg="#0d0d1a")
+        self.win.overrideredirect(True)
+        self.win.focus_force()
 
-    def stop(self):
-        for listener in (self.mouse_listener, self.key_listener):
-            if listener:
-                try:
-                    listener.stop()
-                except Exception:
-                    pass
-        self.mouse_listener = None
-        self.key_listener = None
-        return self._finalize()
+        sw = self.win.winfo_screenwidth()
+        sh = self.win.winfo_screenheight()
 
-    def _push(self, event):
-        with self.lock:
-            self.raw.append(event)
-            n = len(self.raw)
-        if self.on_count:
-            self.on_count(n)
+        self.canvas = tk.Canvas(
+            self.win, bg="#0d0d1a",
+            width=sw, height=sh,
+            highlightthickness=0,
+            cursor="crosshair",
+        )
+        self.canvas.pack()
 
-    # ── input handlers ────────────────────────────────────────────────────────
+        self._draw_banner(sw)
 
-    def _on_click(self, x, y, button, pressed):
-        if not pressed or button != pmouse.Button.left:
+        for i, (x, y) in enumerate(self.coords):
+            self._draw_pin(x, y, i + 1)
+
+        self.canvas.bind("<Button-1>", self._on_add)
+        self.canvas.bind("<Button-3>", self._on_remove)
+        self.win.bind("<Escape>", lambda _e: self._close())
+
+    def _draw_banner(self, sw):
+        self.canvas.create_rectangle(0, 0, sw, 44, fill="#16213e", outline="")
+        self.canvas.create_text(
+            sw // 2, 22,
+            text="Left-click to add pin   |   Right-click pin to remove   |   Esc to finish",
+            fill="#e2e2e2", font=("Arial", 12, "bold"),
+            tags="banner",
+        )
+
+    def _draw_pin(self, x, y, number):
+        r = PIN_R
+        self.canvas.create_oval(
+            x - r, y - r, x + r, y + r,
+            fill=PIN_FILL, outline=PIN_OUTLINE, width=2,
+            tags=f"pin{number}",
+        )
+        self.canvas.create_text(
+            x, y,
+            text=str(number),
+            fill="#ffffff", font=("Arial", 9, "bold"),
+            tags=f"pin{number}",
+        )
+
+    def _redraw_pins(self):
+        self.canvas.delete("all")
+        sw = self.win.winfo_screenwidth()
+        self._draw_banner(sw)
+        for i, (x, y) in enumerate(self.coords):
+            self._draw_pin(x, y, i + 1)
+
+    def _on_add(self, event):
+        if event.y < 48:
             return
-        self._push({"kind": "click", "x": x, "y": y, "t": time.time()})
+        self.coords.append((event.x, event.y))
+        self._draw_pin(event.x, event.y, len(self.coords))
 
-    def _on_key(self, key):
-        if key in CONTROL_KEYS or key in MODIFIER_KEYS:
+    def _on_remove(self, event):
+        if not self.coords:
             return
+        nearest = min(
+            range(len(self.coords)),
+            key=lambda i: (self.coords[i][0] - event.x) ** 2
+                        + (self.coords[i][1] - event.y) ** 2,
+        )
+        px, py = self.coords[nearest]
+        if ((px - event.x) ** 2 + (py - event.y) ** 2) ** 0.5 <= PIN_R * 2.5:
+            self.coords.pop(nearest)
+            self._redraw_pins()
 
-        # Treat space as a typed character so it joins surrounding text
-        if key == pkbd.Key.space:
-            self._push({"kind": "char", "char": " ", "t": time.time()})
-            return
-
-        char = getattr(key, "char", None)
-        if char is not None and char.isprintable() and len(char) == 1:
-            self._push({"kind": "char", "char": char, "t": time.time()})
-            return
-
-        # Special key — store its pyautogui-compatible name
-        name = getattr(key, "name", None) or str(key).replace("Key.", "")
-        self._push({"kind": "special", "name": name, "t": time.time()})
-
-    # ── post-processing ───────────────────────────────────────────────────────
-
-    def _finalize(self):
-        with self.lock:
-            events = sorted(self.raw, key=lambda e: e["t"])
-
-        # Pass 1 — merge double-clicks
-        merged = []
-        i = 0
-        while i < len(events):
-            cur = events[i]
-            nxt = events[i + 1] if i + 1 < len(events) else None
-            if (cur["kind"] == "click" and nxt and nxt["kind"] == "click"
-                and (nxt["t"] - cur["t"]) <= DCLICK_WINDOW
-                and abs(nxt["x"] - cur["x"]) <= DCLICK_DISTANCE
-                and abs(nxt["y"] - cur["y"]) <= DCLICK_DISTANCE):
-                merged.append({"kind": "double_click", "x": cur["x"], "y": cur["y"], "t": cur["t"]})
-                i += 2
-            else:
-                merged.append(cur)
-                i += 1
-
-        # Pass 2 — batch consecutive printable chars into "type" actions
-        batched = []
-        for ev in merged:
-            if ev["kind"] == "char" and batched and batched[-1].get("kind") == "type":
-                batched[-1]["text"] += ev["char"]
-                # keep the original start time — preserves overall timing
-            elif ev["kind"] == "char":
-                batched.append({"kind": "type", "text": ev["char"], "t": ev["t"]})
-            else:
-                batched.append(ev)
-
-        # Pass 3 — convert absolute timestamps into per-action delays
-        actions = []
-        last_t = self.start_time
-        for ev in batched:
-            action = {"delay": round(ev["t"] - last_t, 3)}
-            if ev["kind"] == "click":
-                action.update(type="click", x=ev["x"], y=ev["y"])
-            elif ev["kind"] == "double_click":
-                action.update(type="double_click", x=ev["x"], y=ev["y"])
-            elif ev["kind"] == "type":
-                action.update(type="type", text=ev["text"])
-            elif ev["kind"] == "special":
-                action.update(type="key", key=ev["name"])
-            actions.append(action)
-            last_t = ev["t"]
-        return actions
+    def _close(self):
+        self.on_done(self.coords)
+        self.win.destroy()
 
 
 # ── Main application ──────────────────────────────────────────────────────────
@@ -156,18 +116,13 @@ class AutoClickerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Multi Location Auto Clicker")
-        self.root.geometry("620x740")
+        self.root.geometry("520x700")
         self.root.resizable(False, False)
         self.root.configure(bg="#1a1a2e")
 
-        self.actions = []
-        self.is_playing = False
-        self.is_recording = False
-        self.play_thread = None
-        self.recorder = None
-        self.kb_controller = KbdController()
-        self.rec_indicator = None
-        self.rec_indicator_var = None
+        self.coordinates = []
+        self.is_clicking = False
+        self.click_thread = None
         self.presets = self._load_presets_file()
 
         self.setup_ui()
@@ -177,13 +132,13 @@ class AutoClickerApp:
     # ── Preset persistence ────────────────────────────────────────────────────
 
     def _load_presets_file(self):
-        if not os.path.exists(PRESETS_FILE):
-            return {}
-        try:
-            with open(PRESETS_FILE, "r") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return {}
+        if os.path.exists(PRESETS_FILE):
+            try:
+                with open(PRESETS_FILE, "r") as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, OSError):
+                pass
+        return {}
 
     def _save_presets_file(self):
         with open(PRESETS_FILE, "w") as f:
@@ -192,50 +147,51 @@ class AutoClickerApp:
     # ── UI ────────────────────────────────────────────────────────────────────
 
     def setup_ui(self):
+        # Title
         title_frame = tk.Frame(self.root, bg="#16213e", pady=14)
         title_frame.pack(fill=tk.X)
         tk.Label(title_frame, text="Multi Location Auto Clicker",
                  fg="#e94560", bg="#16213e", font=("Arial", 16, "bold")).pack()
-        tk.Label(title_frame, text="Record clicks, double-clicks, and typing — then play it back",
+        tk.Label(title_frame, text="Automate clicks at multiple screen locations",
                  fg="#a8a8b3", bg="#16213e", font=("Arial", 9)).pack()
 
-        self.status_var = tk.StringVar(value="Ready — press F6 to start recording")
+        # Status bar
+        self.status_var = tk.StringVar(value="Ready — press F6 to open the selection overlay")
         status_frame = tk.Frame(self.root, bg="#0f3460", pady=6)
         status_frame.pack(fill=tk.X)
         tk.Label(status_frame, textvariable=self.status_var,
                  bg="#0f3460", fg="#e2e2e2", font=("Arial", 9)).pack(padx=10)
 
-        # Actions list
-        list_frame = tk.LabelFrame(self.root, text=" Recorded Actions ",
+        # Coordinates list
+        coord_frame = tk.LabelFrame(self.root, text=" Coordinates ",
                                     fg="#e94560", bg="#1a1a2e",
                                     font=("Arial", 10, "bold"),
                                     padx=8, pady=8)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        coord_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
 
-        header = tk.Frame(list_frame, bg="#16213e")
+        header = tk.Frame(coord_frame, bg="#16213e")
         header.pack(fill=tk.X, pady=(0, 3))
-        tk.Label(header,
-                 text="   #   Action      Detail                        Delay",
+        tk.Label(header, text="   #      X        Y  ",
                  bg="#16213e", fg="#a8a8b3", font=("Courier", 10)).pack(side=tk.LEFT, padx=5)
 
-        list_container = tk.Frame(list_frame, bg="#1a1a2e")
+        list_container = tk.Frame(coord_frame, bg="#1a1a2e")
         list_container.pack(fill=tk.BOTH, expand=True)
 
         scrollbar = ttk.Scrollbar(list_container)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        self.action_listbox = tk.Listbox(
+        self.coord_listbox = tk.Listbox(
             list_container,
             yscrollcommand=scrollbar.set,
-            font=("Courier", 10), height=9,
+            font=("Courier", 11), height=7,
             bg="#16213e", fg="#e2e2e2",
             selectbackground="#e94560", selectforeground="white",
             borderwidth=0, highlightthickness=0,
         )
-        self.action_listbox.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
-        scrollbar.config(command=self.action_listbox.yview)
+        self.coord_listbox.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
+        scrollbar.config(command=self.coord_listbox.yview)
 
-        list_btn_frame = tk.Frame(list_frame, bg="#1a1a2e", pady=5)
+        list_btn_frame = tk.Frame(coord_frame, bg="#1a1a2e", pady=5)
         list_btn_frame.pack(fill=tk.X)
 
         tk.Button(list_btn_frame, text="Remove Selected", command=self.remove_selected,
@@ -245,50 +201,21 @@ class AutoClickerApp:
                   bg="#c0392b", fg="white", font=("Arial", 9),
                   relief=tk.FLAT, padx=10, pady=4, cursor="hand2").pack(side=tk.LEFT)
 
-        self.action_count_var = tk.StringVar(value="0 actions")
-        tk.Label(list_btn_frame, textvariable=self.action_count_var,
+        self.coord_count_var = tk.StringVar(value="0 coordinates")
+        tk.Label(list_btn_frame, textvariable=self.coord_count_var,
                  bg="#1a1a2e", fg="#a8a8b3", font=("Arial", 9)).pack(side=tk.RIGHT, padx=5)
 
-        # Delay adjustment row
-        delay_row = tk.Frame(list_frame, bg="#1a1a2e", pady=2)
-        delay_row.pack(fill=tk.X)
-
-        tk.Button(delay_row, text="Reset Delays → 1s", command=self.reset_delays_to_1s,
-                  bg="#8e44ad", fg="white", font=("Arial", 9),
-                  relief=tk.FLAT, padx=10, pady=4, cursor="hand2").pack(side=tk.LEFT, padx=(0, 8))
-
-        tk.Label(delay_row, text="Set all to:",
-                 bg="#1a1a2e", fg="#e2e2e2", font=("Arial", 9)).pack(side=tk.LEFT)
-        self.bulk_delay_var = tk.StringVar(value="1.0")
-        tk.Entry(delay_row, textvariable=self.bulk_delay_var, width=6,
-                 bg="#16213e", fg="#e2e2e2", insertbackground="white",
-                 relief=tk.FLAT, font=("Arial", 9)).pack(side=tk.LEFT, padx=4)
-        tk.Label(delay_row, text="s", bg="#1a1a2e", fg="#a8a8b3",
-                 font=("Arial", 9)).pack(side=tk.LEFT, padx=(0, 4))
-        tk.Button(delay_row, text="Apply", command=self.apply_bulk_delay,
-                  bg="#2980b9", fg="white", font=("Arial", 9),
-                  relief=tk.FLAT, padx=8, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=(0, 8))
-
-        tk.Label(delay_row, text="Adjust:",
-                 bg="#1a1a2e", fg="#e2e2e2", font=("Arial", 9)).pack(side=tk.LEFT)
-        tk.Button(delay_row, text="−0.1s", command=lambda: self.adjust_delays(-0.1),
-                  bg="#34495e", fg="white", font=("Arial", 9),
-                  relief=tk.FLAT, padx=6, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=2)
-        tk.Button(delay_row, text="+0.1s", command=lambda: self.adjust_delays(+0.1),
-                  bg="#34495e", fg="white", font=("Arial", 9),
-                  relief=tk.FLAT, padx=6, pady=2, cursor="hand2").pack(side=tk.LEFT, padx=2)
-
         # Settings
-        settings_frame = tk.LabelFrame(self.root, text=" Playback Settings ",
+        settings_frame = tk.LabelFrame(self.root, text=" Settings ",
                                         fg="#e94560", bg="#1a1a2e",
                                         font=("Arial", 10, "bold"),
                                         padx=10, pady=8)
         settings_frame.pack(fill=tk.X, padx=10, pady=4)
 
-        tk.Label(settings_frame, text="Speed (1.0 = recorded):",
+        tk.Label(settings_frame, text="Click Delay (ms):",
                  bg="#1a1a2e", fg="#e2e2e2", font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W, pady=3)
-        self.speed_var = tk.StringVar(value="1.0")
-        tk.Entry(settings_frame, textvariable=self.speed_var, width=10,
+        self.delay_var = tk.StringVar(value="500")
+        tk.Entry(settings_frame, textvariable=self.delay_var, width=10,
                  bg="#16213e", fg="#e2e2e2", insertbackground="white",
                  relief=tk.FLAT, font=("Arial", 10)).grid(row=0, column=1, sticky=tk.W, padx=10)
 
@@ -309,7 +236,7 @@ class AutoClickerApp:
         self.preset_var = tk.StringVar()
         self.preset_combo = ttk.Combobox(
             preset_frame, textvariable=self.preset_var,
-            state="readonly", font=("Arial", 10), width=26,
+            state="readonly", font=("Arial", 10), width=22,
         )
         self.preset_combo.pack(side=tk.LEFT, padx=(0, 6))
         self._refresh_preset_list()
@@ -328,22 +255,22 @@ class AutoClickerApp:
         ctrl_frame = tk.Frame(self.root, bg="#1a1a2e", pady=8)
         ctrl_frame.pack(fill=tk.X, padx=10)
 
-        self.record_btn = tk.Button(
-            ctrl_frame, text="● Record  F6", command=self.toggle_recording,
-            bg="#c0392b", fg="white", font=("Arial", 10, "bold"),
-            relief=tk.FLAT, padx=12, pady=8, cursor="hand2", width=14,
+        self.select_btn = tk.Button(
+            ctrl_frame, text="Overlay  F6", command=self.open_overlay,
+            bg="#0f3460", fg="#e2e2e2", font=("Arial", 10, "bold"),
+            relief=tk.FLAT, padx=12, pady=8, cursor="hand2", width=12,
         )
-        self.record_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self.select_btn.pack(side=tk.LEFT, padx=(0, 4))
 
-        self.play_btn = tk.Button(
-            ctrl_frame, text="▶ Play  F7", command=self.start_playback,
+        self.start_btn = tk.Button(
+            ctrl_frame, text="Start  F7", command=self.start_clicking,
             bg="#27ae60", fg="white", font=("Arial", 10, "bold"),
             relief=tk.FLAT, padx=12, pady=8, cursor="hand2", width=12,
         )
-        self.play_btn.pack(side=tk.LEFT, padx=4)
+        self.start_btn.pack(side=tk.LEFT, padx=4)
 
         self.stop_btn = tk.Button(
-            ctrl_frame, text="■ Stop  F8", command=self.stop_all,
+            ctrl_frame, text="Stop  F8", command=self.stop_clicking,
             bg="#7f8c8d", fg="white", font=("Arial", 10, "bold"),
             relief=tk.FLAT, padx=12, pady=8, cursor="hand2", width=12,
             state=tk.DISABLED,
@@ -358,10 +285,10 @@ class AutoClickerApp:
         sc_frame.pack(fill=tk.X, padx=10, pady=5)
 
         for key, desc in [
-            ("F6",  "Start / stop recording (clicks, double-clicks, typing)"),
-            ("F7",  "Play back the recorded sequence"),
-            ("F8",  "Stop playback or recording"),
-            ("F9",  "Panic stop — abort everything"),
+            ("F6",  "Open selection overlay (click to add, right-click to remove)"),
+            ("F7",  "Start auto-clicking"),
+            ("F8",  "Stop auto-clicking"),
+            ("Esc", "Close overlay / stop clicking"),
         ]:
             row = tk.Frame(sc_frame, bg="#1a1a2e")
             row.pack(fill=tk.X, pady=1)
@@ -374,80 +301,30 @@ class AutoClickerApp:
     # ── Hotkeys ───────────────────────────────────────────────────────────────
 
     def setup_hotkeys(self):
-        keyboard.add_hotkey("f6", self.toggle_recording)
-        keyboard.add_hotkey("f7", self.start_playback)
-        keyboard.add_hotkey("f8", self.stop_all)
-        keyboard.add_hotkey("f9", self.stop_all)
+        keyboard.add_hotkey("f6", self.open_overlay)
+        keyboard.add_hotkey("f7", self.start_clicking)
+        keyboard.add_hotkey("f8", self.stop_clicking)
+        keyboard.add_hotkey("esc", self.stop_clicking)
 
-    # ── Recording ─────────────────────────────────────────────────────────────
+    # ── Overlay ───────────────────────────────────────────────────────────────
 
-    def toggle_recording(self):
-        if self.is_recording:
-            self.stop_recording()
-        else:
-            self.start_recording()
-
-    def start_recording(self):
-        if self.is_playing or self.is_recording:
+    def open_overlay(self):
+        if self.is_clicking:
             return
-        self.is_recording = True
-        self.actions = []
+        self.root.after(0, self._launch_overlay)
+
+    def _launch_overlay(self):
+        SelectionOverlay(self.root, self.coordinates, self._on_overlay_done)
+
+    def _on_overlay_done(self, new_coords):
+        self.coordinates = new_coords
         self._refresh_listbox()
-        self.action_count_var.set("0 actions")
-        self.status_var.set("Recording... press F6 or F8 to stop")
-        self.record_btn.config(text="■ Stop Rec  F6", bg="#16213e")
-        self.stop_btn.config(state=tk.NORMAL, bg="#e74c3c")
-
-        self.root.iconify()
-        self.root.after(150, self._show_rec_indicator)
-
-        self.recorder = Recorder(on_count=self._on_record_count)
-        self.root.after(120, self.recorder.start)
-
-    def _on_record_count(self, n):
-        if self.rec_indicator_var:
-            self.root.after(0, lambda: self.rec_indicator_var.set(f"● REC   {n} event{'s' if n != 1 else ''}"))
-
-    def stop_recording(self):
-        if not self.is_recording:
-            return
-        self.is_recording = False
-        actions = self.recorder.stop() if self.recorder else []
-        self.recorder = None
-        self.actions = actions
-        self._hide_rec_indicator()
-        self.root.deiconify()
-        self.root.lift()
-        self._refresh_listbox()
-        n = len(self.actions)
-        self.action_count_var.set(f"{n} action{'s' if n != 1 else ''}")
-        self.record_btn.config(text="● Record  F6", bg="#c0392b")
-        self.stop_btn.config(state=tk.DISABLED, bg="#7f8c8d")
+        n = len(self.coordinates)
+        self.coord_count_var.set(f"{n} coordinate{'s' if n != 1 else ''}")
         self.status_var.set(
-            f"Recorded {n} action{'s' if n != 1 else ''} — press F7 to play back"
-            if n else "Nothing recorded — press F6 to try again"
+            f"{n} coordinate{'s' if n != 1 else ''} saved — press F7 to start"
+            if n else "No coordinates — press F6 to open the overlay"
         )
-
-    def _show_rec_indicator(self):
-        self.rec_indicator = tk.Toplevel(self.root)
-        self.rec_indicator.attributes("-topmost", True)
-        self.rec_indicator.overrideredirect(True)
-        self.rec_indicator.geometry("+30+30")
-        self.rec_indicator.configure(bg="#000000")
-        self.rec_indicator_var = tk.StringVar(value="● REC   0 events")
-        tk.Label(self.rec_indicator, textvariable=self.rec_indicator_var,
-                 bg="#000000", fg="#ff3344",
-                 font=("Arial", 13, "bold"),
-                 padx=14, pady=6).pack()
-
-    def _hide_rec_indicator(self):
-        if self.rec_indicator:
-            try:
-                self.rec_indicator.destroy()
-            except tk.TclError:
-                pass
-            self.rec_indicator = None
-            self.rec_indicator_var = None
 
     # ── Preset actions ────────────────────────────────────────────────────────
 
@@ -459,26 +336,30 @@ class AutoClickerApp:
 
     def save_preset(self):
         name = simpledialog.askstring(
-            "Save Preset", "Enter a name for this preset:",
+            "Save Preset",
+            "Enter a name for this preset:",
             initialvalue=self.preset_var.get() or "",
             parent=self.root,
         )
-        if not name or not name.strip():
+        if not name:
             return
         name = name.strip()
+        if not name:
+            return
         if name in self.presets and not messagebox.askyesno(
             "Overwrite?", f'Preset "{name}" already exists. Overwrite?', parent=self.root
         ):
             return
+
         self.presets[name] = {
-            "actions": list(self.actions),
-            "speed": self.speed_var.get(),
+            "coordinates": list(self.coordinates),
+            "delay": self.delay_var.get(),
             "repeat": self.repeat_var.get(),
         }
         self._save_presets_file()
         self._refresh_preset_list()
         self.preset_var.set(name)
-        self.status_var.set(f'Preset "{name}" saved ({len(self.actions)} actions)')
+        self.status_var.set(f'Preset "{name}" saved ({len(self.coordinates)} coordinates)')
 
     def load_preset(self):
         name = self.preset_var.get()
@@ -486,24 +367,13 @@ class AutoClickerApp:
             messagebox.showinfo("No Preset", "Select a preset from the dropdown first.", parent=self.root)
             return
         data = self.presets[name]
-
-        if "actions" in data:
-            self.actions = [dict(a) for a in data["actions"]]
-        elif "coordinates" in data:   # legacy
-            delay_s = float(data.get("delay", 500)) / 1000.0
-            self.actions = [
-                {"type": "click", "x": int(c[0]), "y": int(c[1]), "delay": delay_s}
-                for c in data["coordinates"]
-            ]
-        else:
-            self.actions = []
-
-        self.speed_var.set(data.get("speed", "1.0"))
+        self.coordinates = [tuple(c) for c in data["coordinates"]]
+        self.delay_var.set(data.get("delay", "500"))
         self.repeat_var.set(data.get("repeat", "1"))
         self._refresh_listbox()
-        n = len(self.actions)
-        self.action_count_var.set(f"{n} action{'s' if n != 1 else ''}")
-        self.status_var.set(f'Loaded "{name}" — {n} action{"s" if n != 1 else ""}')
+        n = len(self.coordinates)
+        self.coord_count_var.set(f"{n} coordinate{'s' if n != 1 else ''}")
+        self.status_var.set(f'Loaded "{name}" — {n} coordinate{"s" if n != 1 else ""}')
 
     def delete_preset(self):
         name = self.preset_var.get()
@@ -517,184 +387,89 @@ class AutoClickerApp:
         self._refresh_preset_list()
         self.status_var.set(f'Preset "{name}" deleted')
 
+
     # ── List helpers ──────────────────────────────────────────────────────────
 
-    def _format_action(self, i, a):
-        t = a["type"]
-        if t == "click":
-            detail = f"({a['x']}, {a['y']})"
-            label = "Click"
-        elif t == "double_click":
-            detail = f"({a['x']}, {a['y']})"
-            label = "DblClick"
-        elif t == "type":
-            text = a["text"]
-            if len(text) > 26:
-                text = text[:23] + "..."
-            detail = f'"{text}"'
-            label = "Type"
-        elif t == "key":
-            detail = a["key"]
-            label = "Key"
-        else:
-            detail = str(a)
-            label = "?"
-        return f"  {i:>3}.  {label:<9} {detail:<28} +{a.get('delay', 0):.2f}s"
-
     def _refresh_listbox(self):
-        self.action_listbox.delete(0, tk.END)
-        for i, a in enumerate(self.actions, 1):
-            self.action_listbox.insert(tk.END, self._format_action(i, a))
+        self.coord_listbox.delete(0, tk.END)
+        for i, (x, y) in enumerate(self.coordinates, 1):
+            self.coord_listbox.insert(tk.END, f"  {i:>3}.   {x:>6}   {y:>6}")
 
     def remove_selected(self):
-        sel = self.action_listbox.curselection()
+        sel = self.coord_listbox.curselection()
         if not sel:
-            messagebox.showinfo("No Selection", "Click an action in the list first.")
+            messagebox.showinfo("No Selection", "Click a coordinate in the list first.")
             return
         idx = sel[0]
-        self.actions.pop(idx)
+        self.coord_listbox.delete(idx)
+        self.coordinates.pop(idx)
         self._refresh_listbox()
-        n = len(self.actions)
-        self.action_count_var.set(f"{n} action{'s' if n != 1 else ''}")
+        n = len(self.coordinates)
+        self.coord_count_var.set(f"{n} coordinate{'s' if n != 1 else ''}")
         self.status_var.set(f"Removed. {n} remaining.")
 
     def clear_all(self):
-        if not self.actions:
+        if not self.coordinates:
             return
-        if messagebox.askyesno("Clear All", "Remove all recorded actions?"):
-            self.actions.clear()
-            self._refresh_listbox()
-            self.action_count_var.set("0 actions")
-            self.status_var.set("All actions cleared")
+        if messagebox.askyesno("Clear All", "Remove all coordinates?"):
+            self.coordinates.clear()
+            self.coord_listbox.delete(0, tk.END)
+            self.coord_count_var.set("0 coordinates")
+            self.status_var.set("All coordinates cleared")
 
-    def reset_delays_to_1s(self):
-        if not self.actions:
+    # ── Clicking ──────────────────────────────────────────────────────────────
+
+    def start_clicking(self):
+        if not self.coordinates:
+            messagebox.showwarning("No Coordinates", "Add at least one coordinate first.")
             return
-        for a in self.actions:
-            a["delay"] = 1.0
-        self._refresh_listbox()
-        self.status_var.set(f"All {len(self.actions)} delays reset to 1.0s")
-
-    def apply_bulk_delay(self):
-        if not self.actions:
+        if self.is_clicking:
             return
         try:
-            value = max(0.0, float(self.bulk_delay_var.get()))
-        except ValueError:
-            messagebox.showerror("Invalid Input", "Delay must be a number.")
-            return
-        for a in self.actions:
-            a["delay"] = value
-        self._refresh_listbox()
-        self.status_var.set(f"All {len(self.actions)} delays set to {value:.2f}s")
-
-    def adjust_delays(self, delta):
-        if not self.actions:
-            return
-        for a in self.actions:
-            a["delay"] = max(0.0, round(a.get("delay", 0) + delta, 3))
-        self._refresh_listbox()
-        sign = "+" if delta >= 0 else ""
-        self.status_var.set(f"Adjusted all delays by {sign}{delta:.2f}s")
-
-    # ── Playback ──────────────────────────────────────────────────────────────
-
-    def start_playback(self):
-        if self.is_recording:
-            return
-        if not self.actions:
-            messagebox.showwarning("No Actions", "Record or load a sequence first.")
-            return
-        if self.is_playing:
-            return
-        try:
-            speed = max(0.05, float(self.speed_var.get()))
+            delay = max(0.05, int(self.delay_var.get()) / 1000.0)
             repeat = int(self.repeat_var.get())
         except ValueError:
-            messagebox.showerror("Invalid Input", "Speed must be a number, repeat must be an integer.")
+            messagebox.showerror("Invalid Input", "Delay and repeat count must be integers.")
             return
 
-        self.is_playing = True
-        self.play_btn.config(state=tk.DISABLED)
-        self.record_btn.config(state=tk.DISABLED)
+        self.is_clicking = True
+        self.start_btn.config(state=tk.DISABLED)
         self.stop_btn.config(state=tk.NORMAL, bg="#e74c3c")
-        self.status_var.set("Playing back — press F8 or F9 to stop")
+        self.status_var.set("Auto-clicking active — press F8 or Esc to stop")
 
-        self.play_thread = threading.Thread(
-            target=self._play_loop, args=(speed, repeat), daemon=True
+        self.click_thread = threading.Thread(
+            target=self._click_loop, args=(delay, repeat), daemon=True
         )
-        self.play_thread.start()
+        self.click_thread.start()
 
-    def _interruptible_sleep(self, seconds):
-        end = time.time() + seconds
-        while self.is_playing and time.time() < end:
-            time.sleep(min(0.05, end - time.time()))
-
-    def _execute(self, action):
-        t = action["type"]
-        if t == "click":
-            pyautogui.click(action["x"], action["y"])
-        elif t == "double_click":
-            pyautogui.doubleClick(action["x"], action["y"])
-        elif t == "type":
-            # pynput.Controller.type handles Unicode (Cyrillic, accents, CJK, emoji)
-            # while pyautogui.typewrite is ASCII-only. 20ms per char prevents drops.
-            for ch in action["text"]:
-                if not self.is_playing:
-                    return
-                try:
-                    self.kb_controller.type(ch)
-                except Exception:
-                    pass
-                time.sleep(0.02)
-        elif t == "key":
-            try:
-                pyautogui.press(action["key"])
-            except Exception:
-                pass
-
-    def _play_loop(self, speed, repeat):
+    def _click_loop(self, delay, repeat):
+        total = 0
         iteration = 0
-        while self.is_playing:
-            for action in self.actions:
-                if not self.is_playing:
+        while self.is_clicking:
+            for x, y in self.coordinates:
+                if not self.is_clicking:
                     break
-                wait = action.get("delay", 0) / speed
-                if wait > 0:
-                    self._interruptible_sleep(wait)
-                if not self.is_playing:
-                    break
-                self._execute(action)
-                self.root.after(0, lambda i=iteration + 1:
-                                self.status_var.set(f"Playing — round {i}"))
+                pyautogui.click(x, y)
+                total += 1
+                self.root.after(0, lambda c=total, r=iteration + 1:
+                                self.status_var.set(f"Clicking — {c} clicks | round {r}"))
+                time.sleep(delay)
             iteration += 1
             if repeat > 0 and iteration >= repeat:
                 break
-        self.root.after(0, self._on_play_stopped)
+        self.root.after(0, self._on_stopped)
 
-    def _on_play_stopped(self):
-        self.is_playing = False
-        self.play_btn.config(state=tk.NORMAL)
-        self.record_btn.config(state=tk.NORMAL)
+    def _on_stopped(self):
+        self.is_clicking = False
+        self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED, bg="#7f8c8d")
-        self.status_var.set("Stopped — press F7 to replay or F6 to record again")
+        self.status_var.set("Stopped — press F6 to edit coordinates or F7 to restart")
 
-    # ── Stop / cleanup ────────────────────────────────────────────────────────
-
-    def stop_all(self):
-        if self.is_recording:
-            self.stop_recording()
-        if self.is_playing:
-            self.is_playing = False
+    def stop_clicking(self):
+        self.is_clicking = False
 
     def on_close(self):
-        self.is_playing = False
-        if self.recorder:
-            try:
-                self.recorder.stop()
-            except Exception:
-                pass
-        self._hide_rec_indicator()
+        self.is_clicking = False
         keyboard.unhook_all()
         self.root.destroy()
 
